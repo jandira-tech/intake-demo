@@ -19,6 +19,5 @@ language while preserving their separate workflows.
 | Gutters | `clamp(20px, 5vw, 56px)` |
 | Headline | `clamp(30px, 4.4vw, 50px)` and tight tracking |
 
-Canonical fonts load from Google Fonts with local system fallbacks; Val Town serves
-text-only project assets. The real intake form, model requests, review, and
+Canonical fonts load from Google Fonts with local system fallbacks. The real intake form, model requests, review, and
 submission behavior are independent of the presentational design.

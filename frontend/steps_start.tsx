@@ -1,5 +1,4 @@
-/** @jsxImportSource https://esm.sh/react@18.2.0 */
-import React, { useEffect, useState } from "https://esm.sh/react@18.2.0?deps=react@18.2.0";
+import React, { useEffect, useState } from "react";
 import { MATTER_AREAS, PERSONA_OPTIONS } from "../shared/catalog.ts";
 import { Card, ErrorBox, HelpInline, PrimaryButton } from "./ui.tsx";
 import type { IntakeBrief, MatterArea, Persona } from "../shared/types.ts";
@@ -55,7 +54,7 @@ function StartStep({
       {demo && (
         <p className="mb-5 rounded border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
           Public demo. Do not enter real names or confidential facts. What you type is sent to
-          OpenAI through Val Town to generate suggestions. Nothing is stored on this server.
+          an AI model on Cloudflare to generate suggestions. Nothing is stored on this server.
         </p>
       )}
       <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 mb-3">

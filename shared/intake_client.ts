@@ -1,5 +1,5 @@
 // Pure client-side intake helpers, kept out of the browser-only frontend so they
-// are unit-testable under `deno test`. No JSX, no DOM, no `Deno.*` — type-only
+// are unit-testable under `bun test`. No JSX, no DOM, no runtime APIs — type-only
 // imports plus the pure catalog helpers.
 //
 //   buildIntakeRecord  — assemble an IntakeRecord from brief + answers + finalize

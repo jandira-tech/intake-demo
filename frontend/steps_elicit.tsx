@@ -1,5 +1,4 @@
-/** @jsxImportSource https://esm.sh/react@18.2.0 */
-import React, { useState } from "https://esm.sh/react@18.2.0?deps=react@18.2.0";
+import React, { useState } from "react";
 import { firstMissingRequired } from "../shared/intake_client.ts";
 import { Card, Chip, ErrorBox, GhostButton, HelpInline, PrimaryButton, UrgencyBanner } from "./ui.tsx";
 import type { IntakeBrief, IntakeElicitation } from "../shared/types.ts";

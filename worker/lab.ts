@@ -1,5 +1,5 @@
-import { Hono } from "npm:hono@4.13.12";
-import { plans, validateResponse } from "../lab/model.ts";
+import { Hono } from "hono";
+import { plans, validateResponse } from "./lab_model.ts";
 import { readJsonBody } from "./http_util.ts";
 
 /** Illustrative, stateless elicitation validation; this is not an MCP transport. */

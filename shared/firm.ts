@@ -1,6 +1,6 @@
 // Pure helpers for the firm-facing dashboard (list of submitted intakes).
-// No JSX, no DOM, no `Deno.*` — type-only imports plus the pure catalog
-// helpers — so they are unit-testable under `deno test` and shared between the
+// No JSX, no DOM, no runtime APIs — type-only imports plus the pure catalog
+// helpers — so they are unit-testable under `bun test` and shared between the
 // browser dashboard and any backend/list logic.
 //
 //   urgencyRank            — severity order (escalating first) for sorting.

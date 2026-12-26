@@ -1,5 +1,5 @@
-// Shared types for client-intake — must run in both browser and Deno.
-// No `Deno.*` references in this file.
+// Shared types for client-intake — must run in both browser and the Worker.
+// No Worker or DOM references in this file.
 //
 // Two-stage structured-LLM engine (adapted from playbook-from-doc):
 //   1) ELICIT   — AI proposes intake fields (each with ≥2 suggestions) tailored

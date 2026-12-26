@@ -1,5 +1,4 @@
-/** @jsxImportSource https://esm.sh/react@18.2.0 */
-import React, { useState } from "https://esm.sh/react@18.2.0?deps=react@18.2.0";
+import React, { useState } from "react";
 import { callHelp } from "./session.ts";
 import { isEscalatingUrgency } from "../shared/catalog.ts";
 import type { IntakeBrief, Stage, UrgencyFlag } from "../shared/types.ts";

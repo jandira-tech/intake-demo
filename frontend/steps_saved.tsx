@@ -1,5 +1,4 @@
-/** @jsxImportSource https://esm.sh/react@18.2.0 */
-import React from "https://esm.sh/react@18.2.0?deps=react@18.2.0";
+import React from "react";
 import { Card, GhostButton, PrimaryButton } from "./ui.tsx";
 import { downloadMarkdown } from "./exporters.ts";
 import type { IntakeRecord } from "../shared/types.ts";
@@ -14,7 +13,7 @@ function SavedStep({
   onAgain: () => void;
 }) {
   const client = record.persona === "client";
-  // The public demo answers with a DEMO- reference and stores nothing (backend/mode.ts).
+  // The public demo answers with a DEMO- reference and stores nothing (worker/mode.ts).
   const demo = reference.startsWith("DEMO-");
   return (
     <Card className="text-center py-10">

@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "client-intake-demo",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "build": { "command": "bun run build", "watch_dir": ["worker", "shared", "frontend"] },
+  "assets": { "directory": "./dist", "run_worker_first": ["/api/*"] },
+  "ai": { "binding": "AI" },
+  // Per Cloudflare location, on top of the in-memory caps in worker/ratelimit.ts.
+  "ratelimits": [
+    { "name": "MODEL_CALLS", "namespace_id": "4102", "simple": { "limit": 12, "period": 60 } }
+  ],
+  "observability": { "enabled": true }
+  // The public demo stores nothing. To store intakes, create a D1 database, add
+  // the binding below, apply migrations/ and set the ADMIN_TOKEN secret.
+  // "d1_databases": [{ "binding": "DB", "database_name": "client-intake", "database_id": "…", "migrations_dir": "migrations" }]
+}

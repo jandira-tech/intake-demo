@@ -1,5 +1,4 @@
-/** @jsxImportSource https://esm.sh/react@18.2.0 */
-import React, { useState } from "https://esm.sh/react@18.2.0?deps=react@18.2.0";
+import React, { useState } from "react";
 import { INTAKE_FIELD_META } from "../shared/catalog.ts";
 import { buildRecord, callSubmit, type ClientSession } from "./session.ts";
 import { Card, ErrorBox, GhostButton, PrimaryButton, UrgencyBanner } from "./ui.tsx";
@@ -177,7 +176,7 @@ function ReviewStep({
           How your information is handled
         </h3>
         <p className="text-xs text-slate-600 leading-relaxed mb-3">
-          Your answers are sent to an AI model (through Val Town) to organize this intake and are
+          Your answers are sent to an AI model (on Cloudflare) to organize this intake and are
           stored with the intake for the firm to review. We never use it to give legal advice. By default a copy of your
           free-text description is kept with the intake; you can opt out below.
         </p>

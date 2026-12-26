@@ -203,16 +203,9 @@ export function makeReference(nowMs: number, rand: number): string {
 // from the sibling val.
 // ============================================================================
 
-/** Max chars of narrative sent to the model (keeps gpt-5-nano reliable). */
-export const MAX_NARRATIVE_CHARS = 12000;
-
-/** Narrative is user free-text: cap it before it hits the model. Pure/testable. */
-export function truncateNarrative(text: string, max = MAX_NARRATIVE_CHARS): string {
-  const t = (text ?? "").replace(/\r\n/g, "\n").trim();
-  if (t.length <= max) return t;
-  const head = Math.floor(max * 0.7);
-  const tail = max - head - 80;
-  return t.slice(0, head) + "\n\n…[middle truncated for length]…\n\n" + t.slice(-tail);
+/** Normalize the narrative. The whole text goes to the model: nothing is cut. */
+export function cleanNarrative(text: string): string {
+  return (text ?? "").replace(/\r\n/g, "\n").trim();
 }
 
 /** Fields the user always confirms even if the model forgets, and which are required. */
@@ -381,6 +374,8 @@ For EACH field you emit:
 - id MUST be one of the known ids above (closed set).
 - Give ≥2 realistic \`suggestions\` GROUNDED IN THE NARRATIVE (concrete options the
   user can tap), plus a \`recommended\` best guess (usually suggestions[0]).
+- NEVER invent a phone number, email address, name, or date. For contact_detail,
+  suggest only details written in the narrative; if there are none, use [] and "".
 - Write a \`label\` and (for the client persona) a plain-language \`help\`.
 - Set \`required\` true for full_name, contact details, and opposing_parties.
 
@@ -394,7 +389,8 @@ suggestions.
 If the narrative shows time pressure (arrest, court date, deadline, statute of
 limitations, eviction, emergency), set \`urgency_flag\` = { level, reason,
 deadline_note } using level from: emergency, urgent, soon, routine, unsure.
-Otherwise set urgency_flag to null.
+Otherwise set urgency_flag to null. Repeat deadlines in the person's own words
+("this Friday"); never turn them into a calendar date.
 
 # Output
 Fill every required property. Use "" for empty strings, null for help when none.
@@ -430,6 +426,7 @@ ${brief.contact_name ? `Client name on file: ${brief.contact_name}` : "Client na
 
 # Hard rules
 - Do NOT invent parties, dates, jurisdictions, or facts not present in the input.
+- Repeat deadlines in the person's own words; never turn them into a calendar date.
 - No legal advice, no outcome predictions, no markdown. JSON only.`;
 }
 
@@ -469,24 +466,45 @@ function asConflictRole(v: unknown): ConflictRole {
   return CONFLICT_ROLES.includes(v as ConflictRole) ? (v as ConflictRole) : "other";
 }
 
-function coerceUrgencyFlag(raw: unknown): UrgencyFlag {
+/**
+ * True when every number in `value` also appears in `source`, and so does every
+ * email address. Models fill gaps with plausible phone numbers, addresses and
+ * calendar dates; in an intake those must come from the person, not the model.
+ */
+export function isGrounded(value: string, source: string): boolean {
+  const text = source.toLowerCase();
+  const numbers: string[] = text.match(/\d+/g) ?? [];
+  const known = new Set(numbers.map(Number));
+  const digits = numbers.join("");
+  const phones = value.match(/\+?\(?\d[\d\s().\-\u2010-\u2015]{6,}\d/g) ?? [];
+  const emails = value.toLowerCase().match(/[^\s<>(),;:]+@[^\s<>(),;:]+/g) ?? [];
+  return emails.every((e) => text.includes(e)) &&
+    phones.every((p) => digits.includes(p.replace(/\D/g, ""))) &&
+    (value.match(/\d+/g) ?? []).every((n) => known.has(Number(n)) || digits.includes(n) && n.length >= 3);
+}
+
+function coerceUrgencyFlag(raw: unknown, source: string): UrgencyFlag {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return {
     level: clampUrgency(o.level),
     reason: asStr(o.reason).trim(),
-    deadline_note: asStr(o.deadline_note).trim(),
+    // A date the person did not give is dropped; `reason` still states the pressure.
+    deadline_note: isGrounded(asStr(o.deadline_note), source) ? asStr(o.deadline_note).trim() : "",
   };
 }
 
-/** ≥2 tap-able suggestions per field when the model skimped. Grounded, generic. */
+/** Answers here go to the conflict check, so a placeholder is never preselected. */
+const PARTY_FIELDS = new Set<IntakeFieldId>(["opposing_parties", "other_parties"]);
+
+/** Tap-able suggestions when the model skimped. Generic; none for names or contacts. */
 function seedSuggestions(id: IntakeFieldId, brief: IntakeBrief): string[] {
   switch (id) {
     case "full_name":
-      return [brief.contact_name || "Your full legal name", "Name as it appears on your ID"];
+      return brief.contact_name ? [brief.contact_name] : [];
+    case "contact_detail":
+      return [];
     case "contact_method":
       return ["Phone call", "Email", "Text message"];
-    case "contact_detail":
-      return ["Phone number", "Email address"];
     case "opposing_parties":
       return ["The other person's full name", "The company / business name", "Not sure yet"];
     case "other_parties":
@@ -522,7 +540,7 @@ function fallbackIntakeField(id: IntakeFieldId, brief: IntakeBrief): IntakeField
     label: meta.label,
     help: meta.help ?? null,
     suggestions,
-    recommended: suggestions[0] ?? "",
+    recommended: PARTY_FIELDS.has(id) ? "" : (suggestions[0] ?? ""),
     required: REQUIRED_INTAKE_FIELDS.has(id),
     input_type: meta.input_type,
   };
@@ -550,10 +568,23 @@ export function repairElicitIntake(raw: unknown, brief: IntakeBrief): IntakeElic
     let suggestions = (Array.isArray(row.suggestions) ? row.suggestions : [])
       .map((s) => asStr(s).trim())
       .filter(Boolean);
-    if (suggestions.length < 2) suggestions = seedSuggestions(id, brief);
-
     let recommended = asStr(row.recommended).trim();
-    if (!recommended && suggestions[0]) recommended = suggestions[0];
+    if (id === "contact_detail" || id === "full_name") {
+      // Only what the person wrote may be offered. With nothing, the field starts empty.
+      const written = `${brief.contact_name}\n${brief.narrative}`.toLowerCase();
+      suggestions = suggestions.filter((s) =>
+        id === "full_name"
+          ? written.includes(s.toLowerCase())
+          : /\d|@/.test(s) && isGrounded(s, brief.narrative)
+      );
+      if (id === "full_name" && brief.contact_name) {
+        suggestions = [...new Set([brief.contact_name, ...suggestions])];
+      }
+      recommended = suggestions.includes(recommended) ? recommended : (suggestions[0] ?? "");
+    } else {
+      if (suggestions.length < 2) suggestions = seedSuggestions(id, brief);
+      if (!recommended && !PARTY_FIELDS.has(id)) recommended = suggestions[0] ?? "";
+    }
     if (recommended && !suggestions.includes(recommended)) {
       suggestions = [recommended, ...suggestions];
     }
@@ -587,7 +618,7 @@ export function repairElicitIntake(raw: unknown, brief: IntakeBrief): IntakeElic
   };
   fields.sort((a, b) => rank(a.id) - rank(b.id));
 
-  const urgency_flag = o.urgency_flag == null ? null : coerceUrgencyFlag(o.urgency_flag);
+  const urgency_flag = o.urgency_flag == null ? null : coerceUrgencyFlag(o.urgency_flag, brief.narrative);
 
   return {
     intro: asStr(o.intro).trim() ||
@@ -649,7 +680,7 @@ export function repairFinalizeIntake(
     summary: asStr(o.summary).trim(),
     jurisdiction: asStr(o.jurisdiction).trim() || asStr(ans.jurisdiction).trim(),
     conflict_parties,
-    urgency: coerceUrgencyFlag(o.urgency),
+    urgency: coerceUrgencyFlag(o.urgency, `${brief.narrative}\n${Object.values(ans).join("\n")}`),
     next_steps,
     contact_method: asStr(o.contact_method).trim() || asStr(ans.contact_method).trim(),
     contact_detail: asStr(o.contact_detail).trim() || asStr(ans.contact_detail).trim(),
