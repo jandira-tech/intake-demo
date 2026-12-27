@@ -176,7 +176,7 @@ function ReviewStep({
           How your information is handled
         </h3>
         <p className="text-xs text-slate-600 leading-relaxed mb-3">
-          Your answers are sent to an AI model (on Cloudflare) to organize this intake and are
+          Your answers are sent to an AI model (DeepSeek, through OpenRouter) to organize this intake and are
           stored with the intake for the firm to review. We never use it to give legal advice. By default a copy of your
           free-text description is kept with the intake; you can opt out below.
         </p>

@@ -1,7 +1,8 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { Hono } from "hono";
 import { labApi } from "./lab.ts";
-import { type AiBinding, elicitIntake, explain, finalizeIntake } from "./llm.ts";
+import { elicitIntake, explain, finalizeIntake } from "./llm.ts";
+import { type ModelBinding, ModelError } from "./model.ts";
 import { readJsonBody } from "./http_util.ts";
 import { protectReads } from "./auth.ts";
 import { persistenceEnabled } from "./mode.ts";
@@ -22,21 +23,25 @@ import type {
 } from "../shared/types.ts";
 
 export interface Bindings {
-  AI: AiBinding;
+  MODEL: ModelBinding;
   MODEL_CALLS: { limit(options: { key: string }): Promise<{ success: boolean }> };
   /** Only needed to store intakes; the public demo has neither. */
   DB?: D1Database;
   ADMIN_TOKEN?: string;
 }
 
-/** Longest request accepted on the model routes: about 64,000 tokens of English. */
-const MAX_MODEL_BODY_BYTES = 256 * 1024;
-
 const app = new Hono<{ Bindings: Bindings }>();
 
 app.onError((err, c) => {
   // Never log the request: it can hold confidential facts.
   console.error("[error]", c.req.path, err.name);
+  if (err instanceof ModelError && err.status === 429) {
+    return c.json({
+      error: err.budget
+        ? "This demo has used its AI budget for the month. It resets on the 1st."
+        : "The model is busy. Please try again in a minute.",
+    }, 429);
+  }
   return c.json({ error: "The request could not be completed. Please try again." }, 502);
 });
 
@@ -47,7 +52,6 @@ limitModelCalls(
   app,
   ["/api/elicit-intake", "/api/finalize-intake", "/api/help"],
   createLimiter(),
-  MAX_MODEL_BODY_BYTES,
   async (c) => (await c.env.MODEL_CALLS.limit({ key: "all" })).success,
 );
 
@@ -100,13 +104,13 @@ app.post("/api/elicit-intake", async (c) => {
   if (body === null) return c.json({ error: "invalid JSON body" }, 400);
   const briefOrErr = validateBrief(body?.brief);
   if (typeof briefOrErr === "string") return c.json({ error: briefOrErr }, 400);
-  if (briefOrErr.narrative.trim().length < 20) {
-    return c.json({ error: "narrative too short — describe the matter in a sentence or two" }, 400);
+  if (!briefOrErr.narrative.trim()) {
+    return c.json({ error: "describe the matter first" }, 400);
   }
 
   console.log("[elicit-intake] persona=", briefOrErr.persona, "area=", briefOrErr.matter_area);
 
-  const elicitation = await elicitIntake(c.env.AI, briefOrErr);
+  const elicitation = await elicitIntake(c.env.MODEL, briefOrErr);
   const response: ElicitIntakeResponse = { elicitation };
   return c.json(response);
 });
@@ -128,7 +132,7 @@ app.post("/api/finalize-intake", async (c) => {
   console.log("[finalize-intake] persona=", briefOrErr.persona, "area=", briefOrErr.matter_area);
 
   const result: FinalizeIntakeResponse = await finalizeIntake(
-    c.env.AI,
+    c.env.MODEL,
     briefOrErr,
     answers as Record<string, string>,
   );
@@ -147,7 +151,7 @@ app.post("/api/help", async (c) => {
     return c.json({ error: "missing question" }, 400);
   }
   const brief = (body.brief && typeof body.brief === "object" ? body.brief : {}) as Partial<IntakeBrief>;
-  const explanation = await explain(c.env.AI, brief, body.question.trim());
+  const explanation = await explain(c.env.MODEL, brief, body.question.trim());
   const response: HelpResponse = { explanation };
   return c.json(response);
 });

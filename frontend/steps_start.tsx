@@ -3,8 +3,6 @@ import { MATTER_AREAS, PERSONA_OPTIONS } from "../shared/catalog.ts";
 import { Card, ErrorBox, HelpInline, PrimaryButton } from "./ui.tsx";
 import type { IntakeBrief, MatterArea, Persona } from "../shared/types.ts";
 
-/** Minimum narrative length before elicitation is worthwhile. */
-export const MIN_NARRATIVE_CHARS = 20;
 
 function StartStep({
   brief,
@@ -37,11 +35,11 @@ function StartStep({
       setErr("Pick the kind of matter so we can ask the right questions.");
       return;
     }
-    if (narrative.trim().length < MIN_NARRATIVE_CHARS) {
+    if (!narrative.trim()) {
       setErr(
         client
-          ? "Tell us a little more — a sentence or two about what's going on."
-          : "Add a sentence or two of matter detail before eliciting.",
+          ? "Tell us what's going on first. A sentence or two is enough."
+          : "Add the matter details first.",
       );
       return;
     }
@@ -54,7 +52,7 @@ function StartStep({
       {demo && (
         <p className="mb-5 rounded border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
           Public demo. Do not enter real names or confidential facts. What you type is sent to
-          an AI model on Cloudflare to generate suggestions. Nothing is stored on this server.
+          an AI model (DeepSeek, through OpenRouter) to generate suggestions. Nothing is stored on this server.
         </p>
       )}
       <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 mb-3">
@@ -138,9 +136,6 @@ function StartStep({
           value={narrative}
           onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setNarrative(e.target.value)}
         />
-        <div className="text-[11px] text-slate-400 mt-1">
-          {narrative.trim().length}/{MIN_NARRATIVE_CHARS} characters minimum
-        </div>
       </div>
 
       {client && (

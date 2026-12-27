@@ -1,17 +1,23 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import app, { type Bindings } from "../worker/index.ts";
 import { cleanNarrative } from "../shared/catalog.ts";
+import type { ChatInput } from "../worker/model.ts";
 
 const brief = { persona: "client", matter_area: "employment", contact_name: "Pat Example", narrative: "" };
 
+// The app's limiter counts every call in this file. Each test starts in a fresh window.
+let clock = Date.now();
+beforeEach(() => { setSystemTime(new Date(clock += 3_600_000)); });
+afterAll(() => { setSystemTime(); });
+
 /** A Worker environment whose model answers with `content` and records its input. */
 function fakeEnv(content: string, extra: Partial<Bindings> = {}) {
-  const calls: Array<{ messages: Array<{ content: string }>; response_format?: unknown }> = [];
+  const calls: ChatInput[] = [];
   const env: Bindings = {
-    AI: {
-      run: (_model, input) => {
-        calls.push(input as (typeof calls)[number]);
-        return Promise.resolve({ choices: [{ message: { content } }] });
+    MODEL: {
+      chat: (input) => {
+        calls.push(input);
+        return Promise.resolve({ ok: true, text: content, inputTokens: 1, outputTokens: 1 });
       },
     },
     MODEL_CALLS: { limit: () => Promise.resolve({ success: true }) },
@@ -41,11 +47,21 @@ test("the whole narrative reaches the model, however long", async () => {
   expect(calls[0]!.response_format).toMatchObject({ type: "json_schema" });
 });
 
-test("a body over the cap is refused, not cut", async () => {
+test("a narrative has no maximum and no minimum length; only an empty one is refused", async () => {
   const { env, calls } = fakeEnv("{}");
-  const res = await post("/api/elicit-intake", { brief: { ...brief, narrative: "x".repeat(300_000) } }, env);
-  expect(res.status).toBe(413);
-  expect(calls).toHaveLength(0);
+  const long = `${"The landlord changed the locks. ".repeat(40_000)}THE-END`;
+  expect((await post("/api/elicit-intake", { brief: { ...brief, narrative: long } }, env)).status).toBe(200);
+  expect(calls[0]!.messages.some((m) => m.content.includes(long))).toBe(true);
+  expect((await post("/api/elicit-intake", { brief: { ...brief, narrative: "Fired." } }, env)).status).toBe(200);
+  expect((await post("/api/elicit-intake", { brief: { ...brief, narrative: "  " } }, env)).status).toBe(400);
+  expect(calls).toHaveLength(2);
+});
+
+test("a spent monthly budget is explained", async () => {
+  const { env } = fakeEnv("", { MODEL: { chat: () => Promise.resolve({ ok: false, status: 429, budget: true }) } });
+  const res = await post("/api/help", { question: "q" }, env);
+  expect(res.status).toBe(429);
+  expect(await res.text()).toContain("AI budget for the month");
 });
 
 test("a forged X-Forwarded-For does not reset the caller's limit", async () => {
@@ -63,7 +79,7 @@ test("a forged X-Forwarded-For does not reset the caller's limit", async () => {
 
 test("a model failure is a 502 that does not echo the request", async () => {
   const { env } = fakeEnv("", {
-    AI: { run: () => Promise.reject(new Error("secret narrative")) },
+    MODEL: { chat: () => Promise.reject(new Error("secret narrative")) },
     MODEL_CALLS: { limit: () => Promise.resolve({ success: true }) },
   });
   const res = await app.request("/api/help", {

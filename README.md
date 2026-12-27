@@ -9,7 +9,8 @@ answers you can accept or change**, a **conflict-check party list**, and
 
 Built on the same structured-elicitation engine as the sibling `playbook-from-doc`:
 strict JSON schema, repair + assert, confirm-before-save. It runs on Cloudflare
-Workers and calls Workers AI, so there is no API key.
+Workers and needs no API key of its own. The public demo is at
+<https://intake.arthur.law>.
 
 ## Who it's for
 
@@ -64,7 +65,9 @@ records are readable only with `ADMIN_TOKEN` (`worker/auth.ts`).
 ## Getting started
 
 This is a demonstration, not a production legal intake system. Use fictional
-facts when trying it. You need Bun and a Cloudflare account with Workers AI.
+facts when trying it. You need Bun, a Cloudflare account, and a deployed copy of
+[playbook-generator-bun](https://github.com/arthrod/playbook-generator-bun): its
+`ModelGateway` makes the model calls.
 
 ```sh
 git clone https://github.com/jandira-tech/intake-demo.git
@@ -76,7 +79,9 @@ bun run dev      # http://localhost:8787, with real model calls
 bun run deploy
 ```
 
-Model calls are billed to the Cloudflare account, in local development too.
+Model calls use the playbook Worker's OpenRouter key and count toward its monthly
+budget, in local development too. When the budget is spent, the demo says so and
+stops calling the model.
 
 ### Configuration and data
 
@@ -93,8 +98,8 @@ that demo submissions are not stored. Rate limiting is approximate (in memory pe
 Cloudflare location), not a security boundary. Drafts are stored in the browser's `localStorage`; resetting
 the flow clears its draft. Submitting the discard-narrative option removes the
 narrative from the database payload, but generated summaries and answers may
-still contain sensitive information. Model calls send the entered text to
-Cloudflare Workers AI. Review hosting, retention, access, and legal requirements
+still contain sensitive information. Model calls send the entered text to DeepSeek
+V4.1 Flash through OpenRouter, only to providers that do not collect data. Review hosting, retention, access, and legal requirements
 before considering real data.
 
 Example authenticated read (provide the token via your shell environment; avoid
@@ -118,10 +123,10 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
 - `DESIGN.md` records the original design tokens; styles remain in the existing
   Twind classes and HTML to preserve the interface.
 
-Questions and help use `@cf/openai/gpt-oss-20b`; the final record uses
-`@cf/openai/gpt-oss-120b`. Both structured steps are followed by repair and
-validation. The whole narrative is sent: it is never cut, and a request over
-256 KB is refused. Phone numbers, email addresses, client names and deadline
+Every call uses DeepSeek V4.1 Flash (`worker/model.ts`). Both structured steps are
+followed by repair and validation. The whole narrative is sent in one call: it has
+no minimum or maximum length and is never cut. The model reads about 1 million
+tokens at once. Phone numbers, email addresses, client names and deadline
 dates that the person did not write are removed (`shared/catalog.ts`). The model
 can still make mistakes: a human must review the answers, conflict parties and
 urgency.

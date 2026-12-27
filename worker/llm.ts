@@ -1,5 +1,5 @@
 // Structured-LLM calls for client-intake: elicit → finalize → help.
-// Workers AI (no API key), strict json_schema, parse → repair → assert → one retry.
+// Strict json_schema, parse → repair → assert → one retry.
 import {
   assertFinalizeIntake,
   buildElicitIntakePrompt,
@@ -17,40 +17,28 @@ import type {
   IntakeBrief,
   IntakeElicitation,
 } from "../shared/types.ts";
+import { type ChatInput, MODEL, type ModelBinding, ModelError } from "./model.ts";
 
-/** Questions and help: answers in a few seconds. */
-export const FAST_MODEL = "@cf/openai/gpt-oss-20b";
-/** The record and its conflict-party list, where a missed name matters most. */
-export const RECORD_MODEL = "@cf/openai/gpt-oss-120b";
+type Message = ChatInput["messages"][number];
 
-/** The part of the Workers AI binding this module uses. */
-export interface AiBinding {
-  run(model: string, input: Record<string, unknown>): Promise<unknown>;
-}
-
-interface Message {
-  role: "system" | "user";
-  content: string;
-}
-
-/** One chat completion. Returns the message text, or "" when the model sent none. */
-async function chat(ai: AiBinding, model: string, messages: Message[], schema?: unknown): Promise<string> {
-  const out = (await ai.run(model, {
+/** One chat completion. A failed, empty or cut-off answer throws. */
+async function chat(ai: ModelBinding, messages: Message[], schema?: unknown): Promise<string> {
+  const result = await ai.chat({
+    model: MODEL,
     messages,
-    max_completion_tokens: 8000,
-    reasoning_effort: "low",
     ...(schema ? { response_format: { type: "json_schema", json_schema: schema } } : {}),
-  })) as { choices?: Array<{ message?: { content?: unknown } }> };
-  const content = out?.choices?.[0]?.message?.content;
-  return typeof content === "string" ? content.trim() : "";
+  });
+  if (!result.ok) throw new ModelError(result.status, result.budget);
+  // Counts only. The text itself is never logged.
+  console.log("[model] tokens in=", result.inputTokens, "out=", result.outputTokens);
+  return result.text;
 }
 
-function parseJson(raw: string | null | undefined, tag: string): unknown {
-  if (!raw) throw new Error(`${tag}: LLM returned no content`);
+function parseJson(raw: string, tag: string): unknown {
   try {
     return JSON.parse(raw);
   } catch (e) {
-    throw new Error(`${tag}: invalid JSON (${raw.length} chars): ${(e as Error).message}`);
+    throw new Error(`${tag}: invalid JSON: ${(e as Error).message}`);
   }
 }
 
@@ -58,13 +46,8 @@ function parseJson(raw: string | null | undefined, tag: string): unknown {
  * Narrative + brief → AI proposes the intake fields (each with ≥2 suggestions)
  * tailored to the matter area + persona. The user confirms/edits before finalize.
  */
-export async function elicitIntake(ai: AiBinding, brief: IntakeBrief): Promise<IntakeElicitation> {
+export async function elicitIntake(ai: ModelBinding, brief: IntakeBrief): Promise<IntakeElicitation> {
   const narrative = cleanNarrative(brief.narrative);
-  if (narrative.length < 20) {
-    throw new Error(
-      "Please describe what's going on in a sentence or two so we can ask the right questions.",
-    );
-  }
 
   const system = buildElicitIntakePrompt(brief);
   const user =
@@ -74,7 +57,7 @@ export async function elicitIntake(ai: AiBinding, brief: IntakeBrief): Promise<I
     `--- NARRATIVE START ---\n${narrative}\n--- NARRATIVE END ---\n\n` +
     "Return JSON matching IntakeElicitation. Propose the right questions with alternatives.";
 
-  const completion = await chat(ai, FAST_MODEL, [
+  const completion = await chat(ai, [
       { role: "system", content: system },
       { role: "user", content: user },
     ], ELICIT_INTAKE_SCHEMA);
@@ -89,7 +72,7 @@ export async function elicitIntake(ai: AiBinding, brief: IntakeBrief): Promise<I
  * discipline: strict json_schema → repair → assert (one retry).
  */
 export async function finalizeIntake(
-  ai: AiBinding,
+  ai: ModelBinding,
   brief: IntakeBrief,
   answers: Record<string, string>,
 ): Promise<FinalizeIntakeResponse> {
@@ -108,7 +91,7 @@ export async function finalizeIntake(
     `--- CONFIRMED ANSWERS ---\n${answerLines || "(none)"}\n--- END ANSWERS ---\n\n` +
     "Return JSON matching FinalizeIntake. Extract EVERY named party for the conflict check.";
 
-  const completion = await chat(ai, RECORD_MODEL, [
+  const completion = await chat(ai, [
       { role: "system", content: system },
       { role: "user", content: user },
     ], FINALIZE_INTAKE_SCHEMA);
@@ -120,7 +103,7 @@ export async function finalizeIntake(
     return repaired;
   } catch (e) {
     console.warn("finalize-intake assert failed, retrying:", (e as Error).message);
-    const retry = await chat(ai, RECORD_MODEL, [
+    const retry = await chat(ai, [
         { role: "system", content: system },
         {
           role: "system",
@@ -141,18 +124,13 @@ export async function finalizeIntake(
 
 /** Plain-language help for an intake term/question. Persona-aware, never advice. */
 export async function explain(
-  ai: AiBinding,
+  ai: ModelBinding,
   brief: Partial<IntakeBrief>,
   question: string,
 ): Promise<string> {
   const { system, user } = buildHelpPrompt(brief, question);
-  const completion = await chat(ai, FAST_MODEL, [
-      { role: "system", content: system },
-      { role: "user", content: user },
-    ]);
-  const raw = completion;
-  if (!raw) {
-    return "Sorry, I couldn't generate an explanation. Try rephrasing your question.";
-  }
-  return raw;
+  return chat(ai, [
+    { role: "system", content: system },
+    { role: "user", content: user },
+  ]);
 }

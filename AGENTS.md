@@ -13,8 +13,10 @@ the user reviews, and we produce a structured `IntakeRecord` for the firm.
    `/api/help` is the only free-text exception. The frontend renders structured
    data; it is NOT a chat UI. If the model drifts, fix the schema/prompt — don't
    add string cleaners.
-2. **Workers AI through the `AI` binding** (`worker/llm.ts`). No API key, no secrets.
-   The whole narrative goes to the model: never truncate, sample or summarize it.
+2. **Models through the `MODEL` service binding** (`worker/model.ts`). No API key, no
+   secrets: the playbook Worker holds the key and the monthly budget. The whole
+   narrative goes to the model: never truncate, sample or summarize it, and never
+   limit it by character count. Measure size in tokens (tiktoken) if you must.
 3. **Repair + assert** every model response before use (mirror playbook-from-doc's
    `repairExtract`/`assertExtract`).
 4. **Never offer invented facts.** Phone numbers, emails, client names and dates the
