@@ -477,7 +477,7 @@ export function isGrounded(value: string, source: string): boolean {
   const known = new Set(numbers.map(Number));
   const digits = numbers.join("");
   const phones = value.match(/\+?\(?\d[\d\s().\-\u2010-\u2015]{6,}\d/g) ?? [];
-  const emails = value.toLowerCase().match(/[^\s<>(),;:]+@[^\s<>(),;:]+/g) ?? [];
+  const emails = value.toLowerCase().split(/[\s<>(),;:]+/).filter((word) => word.includes("@"));
   return emails.every((e) => text.includes(e)) &&
     phones.every((p) => digits.includes(p.replace(/\D/g, ""))) &&
     (value.match(/\d+/g) ?? []).every((n) => known.has(Number(n)) || digits.includes(n) && n.length >= 3);

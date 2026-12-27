@@ -108,8 +108,6 @@ app.post("/api/elicit-intake", async (c) => {
     return c.json({ error: "describe the matter first" }, 400);
   }
 
-  console.log("[elicit-intake] persona=", briefOrErr.persona, "area=", briefOrErr.matter_area);
-
   const elicitation = await elicitIntake(c.env.MODEL, briefOrErr);
   const response: ElicitIntakeResponse = { elicitation };
   return c.json(response);
@@ -128,8 +126,6 @@ app.post("/api/finalize-intake", async (c) => {
   if (!answers || typeof answers !== "object" || Array.isArray(answers)) {
     return c.json({ error: "answers must be an object" }, 400);
   }
-
-  console.log("[finalize-intake] persona=", briefOrErr.persona, "area=", briefOrErr.matter_area);
 
   const result: FinalizeIntakeResponse = await finalizeIntake(
     c.env.MODEL,
@@ -182,7 +178,7 @@ app.post("/api/submit", async (c) => {
   }
   // Backend owns the non-deterministic seed; makeReference stays pure/testable.
   if (!intake.reference || !String(intake.reference).trim()) {
-    intake.reference = makeReference(Date.now(), Math.random());
+    intake.reference = makeReference(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0]! / 2 ** 32);
   }
   try {
     assertIntakeRecord(intake);
