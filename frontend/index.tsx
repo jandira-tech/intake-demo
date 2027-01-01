@@ -1,6 +1,6 @@
-/** @jsxImportSource https://esm.sh/react@18.2.0 */
-import React, { useState } from "https://esm.sh/react@18.2.0?deps=react@18.2.0";
-import { createRoot } from "https://esm.sh/react-dom@18.2.0/client?deps=react@18.2.0,react-dom@18.2.0";
+import React, { useState } from "react";
+import { createRoot } from "react-dom/client";
+import install from "./twind.ts";
 import {
   buildRecord,
   callElicit,
@@ -171,5 +171,6 @@ function App() {
   );
 }
 
+install();
 const root = createRoot(document.getElementById("root")!);
 root.render(<App />);

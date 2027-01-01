@@ -1,4 +1,4 @@
-// Small HTTP helper for the Hono routes. No OpenAI/network imports so it stays
+// Small HTTP helper for the Hono routes. No model/network imports so it stays
 // trivially testable and reusable.
 
 /** The slice of a Hono context we need: just the JSON body reader. */

@@ -1,5 +1,4 @@
-/** @jsxImportSource https://esm.sh/react@18.2.0 */
-import React, { useEffect, useMemo, useState } from "https://esm.sh/react@18.2.0?deps=react@18.2.0";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   INTAKE_FIELD_META,
   isEscalatingUrgency,

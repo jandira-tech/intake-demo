@@ -1,14 +1,16 @@
-# Client Intake (Val Town)
+# Client Intake
 
-[Open the demo](https://arthrod--bf6161ba-d937-11f1-a5d4-1607ee4eb77e.web.val.run/) · [Val Town project](https://www.val.town/x/arthrod/intake-demo-jandira)
+[Open the demo](https://client-intake-demo.cicero-im.workers.dev/)
 
 A guided **legal client intake** that turns a plain-language description of a
 matter into a structured intake the firm can act on — with an AI that **suggests
 answers you can accept or change**, a **conflict-check party list**, and
 **urgency/deadline flags**.
 
-Built on the same structured-elicitation engine as the sibling `playbook-from-doc`
-val: free `gpt-5-nano`, strict JSON schema, repair + assert, confirm-before-save.
+Built on the same structured-elicitation engine as the sibling `playbook-from-doc`:
+strict JSON schema, repair + assert, confirm-before-save. It runs on Cloudflare
+Workers and needs no API key of its own. The public demo is at
+<https://intake.arthur.law>.
 
 ## Who it's for
 
@@ -49,56 +51,55 @@ and creates no attorney–client relationship until the firm accepts the matter.
 
 ## Dev
 
-`deno task test` runs the suite. See `AGENTS.md` for the hard rules (structured
-output, modular frontend under Val Town's 80 KB/file cap, confidentiality).
+`bun run test` runs the suite. See `AGENTS.md` for the hard rules (structured
+output, invented details, confidentiality).
 
 ## Lineage
 
 `elicitation` (an MCP `elicitation/create` form lab, March 2026; no model, no storage) →
 `legal-intake` (first model-backed intake, for in-house requests; retired) →
 `playbook-from-doc` (the engine with tests, redaction and versioning) →
-`client-intake` (the same engine, for law-firm intake). Stored records on all three model-backed
-vals are readable only with `ADMIN_TOKEN` (`backend/auth.ts`).
+`client-intake` (the same engine, for law-firm intake). Stored
+records are readable only with `ADMIN_TOKEN` (`worker/auth.ts`).
 
 ## Getting started
 
-This repository is a Val Town multi-file project, cloned from
-[`arthrod/client-intake`](https://www.val.town/x/arthrod/client-intake). It is
-intended as a demonstration, not a production legal intake system. Use fictional
-facts when trying it. You need a Val Town account, Deno 2, and the `vt` CLI.
+This is a demonstration, not a production legal intake system. Use fictional
+facts when trying it. You need Bun, a Cloudflare account, and a deployed copy of
+[playbook-generator-bun](https://github.com/arthrod/playbook-generator-bun): its
+`ModelGateway` makes the model calls.
 
 ```sh
 git clone https://github.com/jandira-tech/intake-demo.git
 cd intake-demo
-deno task test
+bun install
+bun run test
+bun run typecheck
+bun run dev      # http://localhost:8787, with real model calls
+bun run deploy
 ```
 
-To deploy your own copy, remix the source with `vt remix arthrod/client-intake
-<your-val-name> <directory>`, copy the repository files into that directory
-without overwriting its `.vt` directory, and run `vt push` there. `vt status`
-shows what will be uploaded. `.vt` is local linkage and is deliberately excluded
-from Git; do not copy it from another val. Tests and documentation are excluded
-from uploads by `.vtignore`. Configure settings and environment variables on
-*your* val, not the source. Val Town's hosted OpenAI proxy and val-scoped SQLite
-are runtime services; a standalone local Deno server is not equivalent to the
-hosted environment.
+Model calls use the playbook Worker's OpenRouter key and count toward its monthly
+budget, in local development too. When the budget is spent, the demo says so and
+stops calling the model.
 
 ### Configuration and data
 
 | Setting | Behavior |
 | --- | --- |
 | `ADMIN_TOKEN` unset or blank | Demo mode: validated submissions return a `DEMO-` reference and are **not stored**; read endpoints return 503. |
-| `ADMIN_TOKEN` set | Submissions are stored in the val-scoped `intakes_v1` table. Read endpoints require `Authorization: Bearer <ADMIN_TOKEN>` and return 401 for a wrong token. Set it in the val's environment settings; never commit it. |
+| `ADMIN_TOKEN` set | Submissions are stored in the `intakes_v1` table of the D1 database bound as `DB`. Read endpoints require `Authorization: Bearer <ADMIN_TOKEN>` and return 401 for a wrong token. Set it with `wrangler secret put ADMIN_TOKEN`; never commit it. |
+| `ADMIN_TOKEN` set, no `DB` binding | Submissions and reads return 503. `wrangler.jsonc` shows the binding to add; apply `migrations/` to create the table. |
 
 The read-only firm dashboard prompts for the configured admin token when storage
 is enabled; it sends the bearer token on read requests and keeps it only in memory
 until the view is locked or closed. When the token is unset, the dashboard explains
-that demo submissions are not stored. Rate limiting is in-memory per running isolate, not a distributed
-security boundary. Drafts are stored in the browser's `localStorage`; resetting
+that demo submissions are not stored. Rate limiting is approximate (in memory per isolate, plus a cap per
+Cloudflare location), not a security boundary. Drafts are stored in the browser's `localStorage`; resetting
 the flow clears its draft. Submitting the discard-narrative option removes the
 narrative from the database payload, but generated summaries and answers may
-still contain sensitive information. Model calls send the entered text to Val
-Town's model service. Review hosting, retention, access, and legal requirements
+still contain sensitive information. Model calls send the entered text to DeepSeek
+V4.1 Flash through OpenRouter, only to providers that do not collect data. Review hosting, retention, access, and legal requirements
 before considering real data.
 
 Example authenticated read (provide the token via your shell environment; avoid
@@ -106,12 +107,12 @@ putting it in a command history or repository):
 
 ```sh
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
-  "https://YOUR-HTTP-VAL-URL/api/intakes"
+  "https://YOUR-WORKER-URL/api/intakes"
 ```
 
 ## Architecture and behavior
 
-- `backend/index.http.tsx` serves the app and API; `llm.ts` performs elicitation,
+- `worker/index.ts` serves the API, and the pages are static files built by Vite; `llm.ts` performs elicitation,
   finalization and help calls; `db.ts` persists records. `auth.ts`, `mode.ts`,
   `ratelimit.ts` and `http_util.ts` hold request safeguards.
 - `shared/catalog.ts` defines fields, prompts, schemas and validation;
@@ -122,21 +123,24 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
 - `DESIGN.md` records the original design tokens; styles remain in the existing
   Twind classes and HTML to preserve the interface.
 
-Elicitation and finalization use strict structured output from `gpt-5-nano`,
-followed by repair and validation. Help is a free-text explanation. The model can
-make mistakes: a human must review the answers, conflict parties and urgency.
+Every call uses DeepSeek V4.1 Flash (`worker/model.ts`). Both structured steps are
+followed by repair and validation. The whole narrative is sent in one call: it has
+no minimum or maximum length and is never cut. The model reads about 1 million
+tokens at once. Phone numbers, email addresses, client names and deadline
+dates that the person did not write are removed (`shared/catalog.ts`). The model
+can still make mistakes: a human must review the answers, conflict parties and
+urgency.
 The intake does not establish an attorney–client relationship or give advice.
 
 ## Verification and troubleshooting
 
-`deno task test` runs the local behavior tests for access control, demo mode,
-rate limits and the matter/urgency catalog. These do not call the model or SQLite.
-The source val excludes its original test files from `vt clone`, so this suite is
-not a claim of complete end-to-end coverage. On a deployed copy, exercise the
-start → elicit → review → finalize → save flow with fictional data; check the
-network and Val Town logs if a model call fails. A 429 means the shared model
-quota or in-memory limiter was reached; wait and retry. A 503 on read routes
-means `ADMIN_TOKEN` is unset; 401 means the bearer token is missing or wrong.
+`bun run test` covers access control, demo mode, rate limits, the catalog,
+invented details and the Worker's routes with a fake model. It does not call the
+real model or D1. On a deployed copy, exercise the start → elicit → review →
+finalize → submit flow with fictional data, and check `wrangler tail` if a model
+call fails. A 429 means a rate limit was reached; wait and retry. A 502 means the
+model failed. A 503 on read routes means `ADMIN_TOKEN` or the database is not
+configured; 401 means the bearer token is missing or wrong.
 
 ## Elicitation Lab
 

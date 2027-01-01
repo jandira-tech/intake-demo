@@ -1,7 +1,7 @@
 # Agents working on client-intake
 
 A guided legal **client intake** built on the same structured-elicitation engine
-as `playbook-from-doc` (a sibling val). A client — or firm staff on their behalf —
+as `playbook-from-doc` (a sibling project). A client — or firm staff on their behalf —
 describes a matter; the AI elicits the right details (with alternatives to pick),
 the user reviews, and we produce a structured `IntakeRecord` for the firm.
 
@@ -9,20 +9,21 @@ the user reviews, and we produce a structured `IntakeRecord` for the firm.
 
 1. **Structured LLM only.** Every model call for elicit/finalize MUST use
    `response_format: { type: "json_schema", json_schema: … }` with strict mode —
-   every property under `properties` must also be in `required` (for `gpt-5-nano`).
+   every property under `properties` must also be in `required`.
    `/api/help` is the only free-text exception. The frontend renders structured
    data; it is NOT a chat UI. If the model drifts, fix the schema/prompt — don't
    add string cleaners.
-2. **Free `gpt-5-nano` via `https://esm.town/v/std/openai`.** No API key, no secrets.
+2. **Models through the `MODEL` service binding** (`worker/model.ts`). No API key, no
+   secrets: the playbook Worker holds the key and the monthly budget. The whole
+   narrative goes to the model: never truncate, sample or summarize it, and never
+   limit it by character count. Measure size in tokens (tiktoken) if you must.
 3. **Repair + assert** every model response before use (mirror playbook-from-doc's
    `repairExtract`/`assertExtract`).
-4. **Frontend must stay MODULAR.** Val Town rejects any single file over ~80 KB
-   ("File is too large"). Split `frontend/*.tsx` into modules well under 72 KB.
-   Every JSX file: `/** @jsxImportSource https://esm.sh/react@18.2.0 */` and React
-   pinned via `?deps=react@18.2.0`. The val serves `/frontend/*`, so relative
-   `./x.tsx` imports transpile per-file.
-5. **SQLite:** `https://esm.town/v/std/sqlite/main.ts` (val-scoped). Bump the table
-   name (`intakes_v2`, …) on schema change — no `ALTER TABLE`.
+4. **Never offer invented facts.** Phone numbers, emails, client names and dates the
+   person did not write are dropped in `shared/catalog.ts` (`isGrounded`). Required
+   name and contact fields may then have fewer than two suggestions; do not invent
+   filler details to satisfy the usual ≥2 rule.
+5. **D1:** optional `DB` binding, with SQL in `migrations/`. The public demo has none.
 6. **Confidentiality first.** This handles sensitive legal facts. Provide a
    data-handling notice, a "discard narrative on save" opt-out, and never log raw
    model output or free-form user text. Parse any uploads client-side.
@@ -48,6 +49,6 @@ terminology. Never give legal advice; this gathers information only.
 
 ## Testing / deploy
 
-`deno task test` (deno test -A). Tests are `shared/*_test.ts`, excluded from deploy
-via `.vtignore`. Red-green TDD, stacked PRs. Deploy with `vt push` (orchestrator).
-No production DB writes in E2E (gated) — stub reads, verify save out-of-band.
+`bun run test` and `bun run typecheck`. Tests live in `test/`. Red-green TDD, stacked
+PRs. Deploy with `bun run deploy`. No production DB writes in E2E: stub reads, verify
+save out-of-band.

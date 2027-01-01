@@ -1,7 +1,8 @@
-import { Hono } from "npm:hono@4.13.12";
+import type { D1Database } from "@cloudflare/workers-types";
+import { Hono } from "hono";
 import { labApi } from "./lab.ts";
-import { readFile, serveFile } from "https://esm.town/v/std/utils/index.ts";
 import { elicitIntake, explain, finalizeIntake } from "./llm.ts";
+import { type ModelBinding, ModelError } from "./model.ts";
 import { readJsonBody } from "./http_util.ts";
 import { protectReads } from "./auth.ts";
 import { persistenceEnabled } from "./mode.ts";
@@ -21,45 +22,44 @@ import type {
   SubmitIntakeResponse,
 } from "../shared/types.ts";
 
-const app = new Hono();
+export interface Bindings {
+  MODEL: ModelBinding;
+  MODEL_CALLS: { limit(options: { key: string }): Promise<{ success: boolean }> };
+  /** Only needed to store intakes; the public demo has neither. */
+  DB?: D1Database;
+  ADMIN_TOKEN?: string;
+}
 
-app.onError((err, _c) => {
-  throw err;
+const app = new Hono<{ Bindings: Bindings }>();
+
+app.onError((err, c) => {
+  // Never log the request: it can hold confidential facts.
+  console.error("[error]", c.req.path, err.name);
+  if (err instanceof ModelError && err.status === 429) {
+    return c.json({
+      error: err.budget
+        ? "This demo has used its AI budget for the month. It resets on the 1st."
+        : "The model is busy. Please try again in a minute.",
+    }, 429);
+  }
+  return c.json({ error: "The request could not be completed. Please try again." }, 502);
 });
 
 // Stored records are readable only with ADMIN_TOKEN (fails closed when unset).
 // Must be registered before the routes it protects.
-protectReads(app, () => Deno.env.get("ADMIN_TOKEN"));
-// One visitor must not spend the shared model quota (backend/ratelimit.ts).
-limitModelCalls(app, ["/api/elicit-intake", "/api/finalize-intake", "/api/help"], createLimiter(), 64 * 1024);
+protectReads(app, (c) => c.env.ADMIN_TOKEN);
+limitModelCalls(
+  app,
+  ["/api/elicit-intake", "/api/finalize-intake", "/api/help"],
+  createLimiter(),
+  async (c) => (await c.env.MODEL_CALLS.limit({ key: "all" })).success,
+);
 
-/** Reject path-traversal in static asset routes (decodes then checks for `..`). */
-function isSafeAssetPath(p: string): boolean {
-  let decoded = p;
-  try {
-    decoded = decodeURIComponent(p);
-  } catch {
-    return false;
-  }
-  return !decoded.includes("..") && !p.includes("..");
-}
+/** The database, or null when the deployment has none bound. */
+const database = (env: Bindings) => env.DB ?? null;
 
-// ---------- Elicitation lab ----------
+// The page, the lab page and their assets are static files (vite build → dist/).
 app.route("/api/lab", labApi);
-app.get("/lab", async (c) => c.html(await readFile("/lab/index.html", import.meta.url)));
-app.get("/lab/*", (c) =>
-  isSafeAssetPath(c.req.path) ? serveFile(c.req.path, import.meta.url) : c.text("Forbidden", 403));
-
-// ---------- Static frontend ----------
-app.get("/frontend/*", (c) =>
-  isSafeAssetPath(c.req.path) ? serveFile(c.req.path, import.meta.url) : c.text("Forbidden", 403));
-app.get("/shared/*", (c) =>
-  isSafeAssetPath(c.req.path) ? serveFile(c.req.path, import.meta.url) : c.text("Forbidden", 403));
-
-app.get("/", async (c) => {
-  const html = await readFile("/frontend/index.html", import.meta.url);
-  return c.html(html);
-});
 
 // ---------- Validation ----------
 
@@ -104,13 +104,11 @@ app.post("/api/elicit-intake", async (c) => {
   if (body === null) return c.json({ error: "invalid JSON body" }, 400);
   const briefOrErr = validateBrief(body?.brief);
   if (typeof briefOrErr === "string") return c.json({ error: briefOrErr }, 400);
-  if (briefOrErr.narrative.trim().length < 20) {
-    return c.json({ error: "narrative too short — describe the matter in a sentence or two" }, 400);
+  if (!briefOrErr.narrative.trim()) {
+    return c.json({ error: "describe the matter first" }, 400);
   }
 
-  console.log("[elicit-intake] persona=", briefOrErr.persona, "area=", briefOrErr.matter_area);
-
-  const elicitation = await elicitIntake(briefOrErr);
+  const elicitation = await elicitIntake(c.env.MODEL, briefOrErr);
   const response: ElicitIntakeResponse = { elicitation };
   return c.json(response);
 });
@@ -129,9 +127,8 @@ app.post("/api/finalize-intake", async (c) => {
     return c.json({ error: "answers must be an object" }, 400);
   }
 
-  console.log("[finalize-intake] persona=", briefOrErr.persona, "area=", briefOrErr.matter_area);
-
   const result: FinalizeIntakeResponse = await finalizeIntake(
+    c.env.MODEL,
     briefOrErr,
     answers as Record<string, string>,
   );
@@ -150,7 +147,7 @@ app.post("/api/help", async (c) => {
     return c.json({ error: "missing question" }, 400);
   }
   const brief = (body.brief && typeof body.brief === "object" ? body.brief : {}) as Partial<IntakeBrief>;
-  const explanation = await explain(brief, body.question.trim());
+  const explanation = await explain(c.env.MODEL, brief, body.question.trim());
   const response: HelpResponse = { explanation };
   return c.json(response);
 });
@@ -170,7 +167,7 @@ function parseId(raw: string): number | null {
  * omitted one, validates, then saves (honoring the discard-narrative opt-out).
  */
 // The page shows a "public demo, nothing stored" banner when this says demo.
-app.get("/api/mode", (c) => c.json({ demo: !persistenceEnabled(() => Deno.env.get("ADMIN_TOKEN")) }));
+app.get("/api/mode", (c) => c.json({ demo: !persistenceEnabled(c.env.ADMIN_TOKEN) }));
 
 app.post("/api/submit", async (c) => {
   const body = await readJsonBody<SubmitIntakeRequest>(c);
@@ -181,7 +178,7 @@ app.post("/api/submit", async (c) => {
   }
   // Backend owns the non-deterministic seed; makeReference stays pure/testable.
   if (!intake.reference || !String(intake.reference).trim()) {
-    intake.reference = makeReference(Date.now(), Math.random());
+    intake.reference = makeReference(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0]! / 2 ** 32);
   }
   try {
     assertIntakeRecord(intake);
@@ -189,12 +186,14 @@ app.post("/api/submit", async (c) => {
     return c.json({ error: (err as Error).message }, 400);
   }
 
-  if (!persistenceEnabled(() => Deno.env.get("ADMIN_TOKEN"))) {
-    // Public demo: validated, not stored (backend/mode.ts).
+  if (!persistenceEnabled(c.env.ADMIN_TOKEN)) {
+    // Public demo: validated, not stored (worker/mode.ts).
     const demo: SubmitIntakeResponse = { ok: true, demo: true, intake_id: 0, reference: `DEMO-${intake.reference}` };
     return c.json(demo);
   }
-  const { id, reference } = await saveIntake(intake);
+  const db = database(c.env);
+  if (!db) return c.json({ error: "storage is not configured" }, 503);
+  const { id, reference } = await saveIntake(db, intake);
   // Never log raw narrative or free-form text — only ids and the privacy flag.
   console.log("[submit] saved intake_id=", id, "discard_narrative=", intake.discard_narrative === true);
   const response: SubmitIntakeResponse = { ok: true, intake_id: id, reference };
@@ -203,7 +202,9 @@ app.post("/api/submit", async (c) => {
 
 /** GET /api/intakes — firm list view (summaries, newest first). */
 app.get("/api/intakes", async (c) => {
-  const intakes = await listIntakes();
+  const db = database(c.env);
+  if (!db) return c.json({ error: "storage is not configured" }, 503);
+  const intakes = await listIntakes(db);
   return c.json({ intakes });
 });
 
@@ -211,9 +212,11 @@ app.get("/api/intakes", async (c) => {
 app.get("/api/intakes/:id", async (c) => {
   const id = parseId(c.req.param("id"));
   if (id === null) return c.json({ error: "invalid id" }, 400);
-  const intake = await getIntake(id);
+  const db = database(c.env);
+  if (!db) return c.json({ error: "storage is not configured" }, 503);
+  const intake = await getIntake(db, id);
   if (!intake) return c.json({ error: "not found" }, 404);
   return c.json({ intake });
 });
 
-export default app.fetch;
+export default app;

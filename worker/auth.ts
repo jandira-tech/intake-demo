@@ -1,9 +1,11 @@
 // Bearer-token gate for the routes that read stored records.
-// No SQLite / OpenAI / esm.town imports, so it is unit-testable offline
-// (auth_test.ts). Fails closed: with ADMIN_TOKEN unset, nobody can read.
-import type { Hono, MiddlewareHandler } from "npm:hono@4.13.12";
+// No D1 or model imports, so it is unit-testable offline. Fails closed: with ADMIN_TOKEN unset, nobody can read.
+import type { Context, Env, Hono, MiddlewareHandler } from "hono";
 
-/** Every route that returns stored records. Keep in sync with index.http.tsx. */
+/** Reads the admin token from the request context (a Worker secret). */
+export type TokenReader = (c: Context) => string | undefined;
+
+/** Every route that returns stored records. Keep in sync with index.ts. */
 export const READ_PATHS = ["/api/intakes", "/api/intakes/*"];
 
 /** Compare without an early exit, so timing does not reveal a matching prefix. */
@@ -19,9 +21,9 @@ function safeEqual(a: string, b: string): boolean {
  * 503 when no token is configured, 401 when the caller's
  * `Authorization: Bearer <token>` does not match, otherwise pass through.
  */
-export function adminOnly(getToken: () => string | undefined): MiddlewareHandler {
+export function adminOnly(getToken: TokenReader): MiddlewareHandler {
   return async (c, next) => {
-    const token = (getToken() ?? "").trim();
+    const token = (getToken(c) ?? "").trim();
     c.header("Cache-Control", "no-store");
     if (!token) {
       return c.json({ error: "read access is not configured" }, 503);
@@ -35,7 +37,7 @@ export function adminOnly(getToken: () => string | undefined): MiddlewareHandler
 }
 
 /** Install the gate on every READ_PATHS entry. Call BEFORE the routes are declared. */
-export function protectReads(app: Hono, getToken: () => string | undefined): void {
+export function protectReads<E extends Env>(app: Hono<E>, getToken: TokenReader): void {
   const gate = adminOnly(getToken);
   for (const path of READ_PATHS) app.use(path, gate);
 }

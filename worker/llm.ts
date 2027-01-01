@@ -1,7 +1,5 @@
 // Structured-LLM calls for client-intake: elicit → finalize → help.
-// Free Val Town OpenAI proxy (gpt-5-nano), strict json_schema, parse → repair →
-// assert → one retry. Self-contained: only imports the local shared catalog.
-import { OpenAI } from "https://esm.town/v/std/openai";
+// Strict json_schema, parse → repair → assert → one retry.
 import {
   assertFinalizeIntake,
   buildElicitIntakePrompt,
@@ -12,24 +10,35 @@ import {
   matterAreaLabel,
   repairElicitIntake,
   repairFinalizeIntake,
-  truncateNarrative,
+  cleanNarrative,
 } from "../shared/catalog.ts";
 import type {
   FinalizeIntakeResponse,
   IntakeBrief,
   IntakeElicitation,
 } from "../shared/types.ts";
+import { type ChatInput, MODEL, type ModelBinding, ModelError } from "./model.ts";
 
-// Free Val Town OpenAI proxy — no API key required.
-const MODEL = "gpt-5-nano";
-const openai = new OpenAI();
+type Message = ChatInput["messages"][number];
 
-function parseJson(raw: string | null | undefined, tag: string): unknown {
-  if (!raw) throw new Error(`${tag}: LLM returned no content`);
+/** One chat completion. A failed, empty or cut-off answer throws. */
+async function chat(ai: ModelBinding, messages: Message[], schema?: unknown): Promise<string> {
+  const result = await ai.chat({
+    model: MODEL,
+    messages,
+    ...(schema ? { response_format: { type: "json_schema", json_schema: schema } } : {}),
+  });
+  if (!result.ok) throw new ModelError(result.status, result.budget);
+  // Counts only. The text itself is never logged.
+  console.log("[model] tokens in=", result.inputTokens, "out=", result.outputTokens);
+  return result.text;
+}
+
+function parseJson(raw: string, tag: string): unknown {
   try {
     return JSON.parse(raw);
   } catch (e) {
-    throw new Error(`${tag}: invalid JSON (${raw.length} chars): ${(e as Error).message}`);
+    throw new Error(`${tag}: invalid JSON: ${(e as Error).message}`);
   }
 }
 
@@ -37,13 +46,8 @@ function parseJson(raw: string | null | undefined, tag: string): unknown {
  * Narrative + brief → AI proposes the intake fields (each with ≥2 suggestions)
  * tailored to the matter area + persona. The user confirms/edits before finalize.
  */
-export async function elicitIntake(brief: IntakeBrief): Promise<IntakeElicitation> {
-  const narrative = truncateNarrative(brief.narrative);
-  if (narrative.length < 20) {
-    throw new Error(
-      "Please describe what's going on in a sentence or two so we can ask the right questions.",
-    );
-  }
+export async function elicitIntake(ai: ModelBinding, brief: IntakeBrief): Promise<IntakeElicitation> {
+  const narrative = cleanNarrative(brief.narrative);
 
   const system = buildElicitIntakePrompt(brief);
   const user =
@@ -53,16 +57,12 @@ export async function elicitIntake(brief: IntakeBrief): Promise<IntakeElicitatio
     `--- NARRATIVE START ---\n${narrative}\n--- NARRATIVE END ---\n\n` +
     "Return JSON matching IntakeElicitation. Propose the right questions with alternatives.";
 
-  const completion = await openai.chat.completions.create({
-    model: MODEL,
-    messages: [
+  const completion = await chat(ai, [
       { role: "system", content: system },
       { role: "user", content: user },
-    ],
-    response_format: { type: "json_schema", json_schema: ELICIT_INTAKE_SCHEMA },
-  });
+    ], ELICIT_INTAKE_SCHEMA);
 
-  const parsed = parseJson(completion.choices[0]?.message?.content, "elicit-intake");
+  const parsed = parseJson(completion, "elicit-intake");
   return repairElicitIntake(parsed, brief);
 }
 
@@ -72,10 +72,11 @@ export async function elicitIntake(brief: IntakeBrief): Promise<IntakeElicitatio
  * discipline: strict json_schema → repair → assert (one retry).
  */
 export async function finalizeIntake(
+  ai: ModelBinding,
   brief: IntakeBrief,
   answers: Record<string, string>,
 ): Promise<FinalizeIntakeResponse> {
-  const narrative = truncateNarrative(brief.narrative);
+  const narrative = cleanNarrative(brief.narrative);
   const answerLines = Object.entries(answers ?? {})
     .filter(([, v]) => typeof v === "string" && v.trim())
     .map(([k, v]) => `- ${k}: ${v}`)
@@ -90,25 +91,19 @@ export async function finalizeIntake(
     `--- CONFIRMED ANSWERS ---\n${answerLines || "(none)"}\n--- END ANSWERS ---\n\n` +
     "Return JSON matching FinalizeIntake. Extract EVERY named party for the conflict check.";
 
-  const completion = await openai.chat.completions.create({
-    model: MODEL,
-    messages: [
+  const completion = await chat(ai, [
       { role: "system", content: system },
       { role: "user", content: user },
-    ],
-    response_format: { type: "json_schema", json_schema: FINALIZE_INTAKE_SCHEMA },
-  });
+    ], FINALIZE_INTAKE_SCHEMA);
 
-  const parsed = parseJson(completion.choices[0]?.message?.content, "finalize-intake");
+  const parsed = parseJson(completion, "finalize-intake");
   const repaired = repairFinalizeIntake(parsed, brief, answers);
   try {
     assertFinalizeIntake(repaired);
     return repaired;
   } catch (e) {
     console.warn("finalize-intake assert failed, retrying:", (e as Error).message);
-    const retry = await openai.chat.completions.create({
-      model: MODEL,
-      messages: [
+    const retry = await chat(ai, [
         { role: "system", content: system },
         {
           role: "system",
@@ -119,10 +114,8 @@ export async function finalizeIntake(
             "(including the client). Do not invent facts.",
         },
         { role: "user", content: user },
-      ],
-      response_format: { type: "json_schema", json_schema: FINALIZE_INTAKE_SCHEMA },
-    });
-    const parsed2 = parseJson(retry.choices[0]?.message?.content, "finalize-intake retry");
+      ], FINALIZE_INTAKE_SCHEMA);
+    const parsed2 = parseJson(retry, "finalize-intake retry");
     const repaired2 = repairFinalizeIntake(parsed2, brief, answers);
     assertFinalizeIntake(repaired2);
     return repaired2;
@@ -131,20 +124,13 @@ export async function finalizeIntake(
 
 /** Plain-language help for an intake term/question. Persona-aware, never advice. */
 export async function explain(
+  ai: ModelBinding,
   brief: Partial<IntakeBrief>,
   question: string,
 ): Promise<string> {
   const { system, user } = buildHelpPrompt(brief, question);
-  const completion = await openai.chat.completions.create({
-    model: MODEL,
-    messages: [
-      { role: "system", content: system },
-      { role: "user", content: user },
-    ],
-  });
-  const raw = completion.choices[0]?.message?.content?.trim();
-  if (!raw) {
-    return "Sorry, I couldn't generate an explanation. Try rephrasing your question.";
-  }
-  return raw;
+  return chat(ai, [
+    { role: "system", content: system },
+    { role: "user", content: user },
+  ]);
 }
