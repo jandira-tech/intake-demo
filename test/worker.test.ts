@@ -96,6 +96,26 @@ test("the public demo stores nothing and its records cannot be read", async () =
   expect((await app.request("/api/intakes", {}, env)).status).toBe(503);
 });
 
+test("a demo submit returns a DEMO reference and does not need a database", async () => {
+  const { env } = fakeEnv("");
+  const res = await post("/api/submit", {
+    intake: {
+      reference: "",
+      persona: "client",
+      matter_area: "employment",
+      contact_name: "Pat Example",
+      narrative: "I was fired.",
+      summary: "Employment intake.",
+      conflict_parties: [{ name: "Pat Example", role: "client" }],
+    },
+  }, env);
+  expect(res.status).toBe(200);
+  const body = await res.json() as { ok: boolean; demo: boolean; reference: string };
+  expect(body.ok).toBe(true);
+  expect(body.demo).toBe(true);
+  expect(body.reference.startsWith("DEMO-")).toBe(true);
+});
+
 test("a token without a database fails closed", async () => {
   const { env } = fakeEnv("", { ADMIN_TOKEN: "t" });
   expect((await app.request("/api/intakes", { headers: { Authorization: "Bearer t" } }, env)).status).toBe(503);

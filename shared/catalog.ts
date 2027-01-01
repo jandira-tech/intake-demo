@@ -466,21 +466,164 @@ function asConflictRole(v: unknown): ConflictRole {
   return CONFLICT_ROLES.includes(v as ConflictRole) ? (v as ConflictRole) : "other";
 }
 
+const MONTHS: Record<string, number> = {
+  january: 1, jan: 1, february: 2, feb: 2, march: 3, mar: 3, april: 4, apr: 4,
+  may: 5, june: 6, jun: 6, july: 7, jul: 7, august: 8, aug: 8,
+  september: 9, sep: 9, sept: 9, october: 10, oct: 10, november: 11, nov: 11,
+  december: 12, dec: 12,
+};
+const MONTH_NAMES = Object.keys(MONTHS).join("|");
+const PHONE_SPAN = /\+?\(?\d[\d\s().\/\-\u2010-\u2015]{6,}\d/g;
+
+/** Generic tap targets. They may be offered, but never preselected. */
+const PLACEHOLDER_ANSWERS = new Set([
+  "the other person's full name",
+  "the company / business name",
+  "not sure yet",
+  "a witness",
+  "a family member",
+  "an insurance company",
+  "no one else",
+  "your full legal name",
+  "john doe",
+  "phone number",
+  "incident date",
+  "court or hearing date",
+  "notice / deadline date",
+  "none yet",
+]);
+
+export function isPlaceholderAnswer(value: string): boolean {
+  return PLACEHOLDER_ANSWERS.has(value.trim().toLowerCase());
+}
+
+function digitsOnly(value: string): string {
+  return value.replace(/\D/g, "");
+}
+
+function phoneSpans(text: string): string[] {
+  return text.match(PHONE_SPAN) ?? [];
+}
+
+function phonesMatch(left: string, right: string): boolean {
+  const a = digitsOnly(left);
+  const b = digitsOnly(right);
+  if (a.length < 7 || b.length < 7) return false;
+  if (a === b) return true;
+  const na = a.length === 11 && a.startsWith("1") ? a.slice(1) : a;
+  const nb = b.length === 11 && b.startsWith("1") ? b.slice(1) : b;
+  return na === nb && na.length >= 7;
+}
+
+function emailsIn(text: string): string[] {
+  return text.toLowerCase().split(/[\s<>(),;:]+/)
+    .map((word) => word.replace(/^[.]+|[.]+$/g, ""))
+    .filter((word) => word.includes("@") && word.includes("."));
+}
+
+type DateParts = { y?: number; m: number; d: number };
+
+function yearOf(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const n = Number(raw);
+  return raw.length === 2 ? 2000 + n : n;
+}
+
+function extractDates(text: string): DateParts[] {
+  const lower = text.toLowerCase();
+  const out: DateParts[] = [];
+  for (const m of lower.matchAll(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g)) {
+    out.push({ y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) });
+  }
+  for (const m of lower.matchAll(/\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2}|\d{4})\b/g)) {
+    const month = Number(m[1]);
+    const day = Number(m[2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      out.push({ y: yearOf(m[3]), m: month, d: day });
+    }
+  }
+  const named = new RegExp(
+    `\\b(${MONTH_NAMES})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b`,
+    "g",
+  );
+  for (const m of lower.matchAll(named)) {
+    out.push({ m: MONTHS[m[1]!]!, d: Number(m[2]), y: yearOf(m[3]) });
+  }
+  const dayFirst = new RegExp(
+    `\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTH_NAMES})(?:,?\\s+(\\d{4}))?\\b`,
+    "g",
+  );
+  for (const m of lower.matchAll(dayFirst)) {
+    out.push({ d: Number(m[1]), m: MONTHS[m[2]!]!, y: yearOf(m[3]) });
+  }
+  return out;
+}
+
+function datesMatch(needed: DateParts, source: DateParts[]): boolean {
+  return source.some((got) => {
+    if (got.m !== needed.m || got.d !== needed.d) return false;
+    if (needed.y && got.y && needed.y !== got.y) return false;
+    if (needed.y && !got.y) return true;
+    return true;
+  });
+}
+
+function nameTokens(text: string): string[] {
+  return text.toLowerCase().match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) ?? [];
+}
+
+/** True when `name` appears as a contiguous whole-name token sequence in `source`. */
+export function nameAppears(name: string, source: string): boolean {
+  const needle = nameTokens(name);
+  if (!needle.length) return false;
+  const hay = nameTokens(source);
+  for (let i = 0; i <= hay.length - needle.length; i++) {
+    if (needle.every((token, j) => hay[i + j] === token)) return true;
+  }
+  return false;
+}
+
+export function isGroundedName(name: string, brief: IntakeBrief): boolean {
+  const trimmed = name.trim();
+  if (!trimmed || isPlaceholderAnswer(trimmed)) return false;
+  if (brief.contact_name && nameKey(brief.contact_name) === nameKey(trimmed)) return true;
+  return nameAppears(trimmed, `${brief.contact_name}\n${brief.narrative}`);
+}
+
 /**
- * True when every number in `value` also appears in `source`, and so does every
- * email address. Models fill gaps with plausible phone numbers, addresses and
- * calendar dates; in an intake those must come from the person, not the model.
+ * True when every email, phone and calendar date in `value` is evidenced by the
+ * same complete detail in `source`. Scattered digits are not a phone number, and
+ * a year fragment is not a date. Ordinary non-numeric text such as "this Friday"
+ * stays allowed. Models fill gaps with plausible contacts and dates; in an
+ * intake those must come from the person, not the model.
  */
 export function isGrounded(value: string, source: string): boolean {
   const text = source.toLowerCase();
-  const numbers: string[] = text.match(/\d+/g) ?? [];
-  const known = new Set(numbers.map(Number));
-  const digits = numbers.join("");
-  const phones = value.match(/\+?\(?\d[\d\s().\-\u2010-\u2015]{6,}\d/g) ?? [];
-  const emails = value.toLowerCase().split(/[\s<>(),;:]+/).filter((word) => word.includes("@"));
-  return emails.every((e) => text.includes(e)) &&
-    phones.every((p) => digits.includes(p.replace(/\D/g, ""))) &&
-    (value.match(/\d+/g) ?? []).every((n) => known.has(Number(n)) || digits.includes(n) && n.length >= 3);
+  const emails = emailsIn(value);
+  if (!emails.every((email) => text.includes(email) || emailsIn(source).includes(email))) {
+    return false;
+  }
+
+  const phones = phoneSpans(value);
+  const sourcePhones = phoneSpans(source);
+  if (!phones.every((phone) => sourcePhones.some((span) => phonesMatch(phone, span)))) {
+    return false;
+  }
+
+  const valueDates = extractDates(value);
+  const sourceDates = extractDates(source);
+  if (!valueDates.every((needed) => datesMatch(needed, sourceDates))) return false;
+
+  let remainder = value;
+  for (const phone of phones) remainder = remainder.replace(phone, " ");
+  remainder = remainder
+    .replace(/\b\d{4}-\d{1,2}-\d{1,2}\b/g, " ")
+    .replace(/\b\d{1,2}[\/.\-]\d{1,2}[\/.\-](?:\d{2}|\d{4})\b/g, " ")
+    .replace(new RegExp(`\\b(?:${MONTH_NAMES})\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{4})?\\b`, "gi"), " ")
+    .replace(new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?\\s+(?:${MONTH_NAMES})(?:,?\\s+\\d{4})?\\b`, "gi"), " ");
+  const leftover = remainder.match(/\d+/g) ?? [];
+  const sourceNumbers = new Set((source.match(/\d+/g) ?? []).map(Number));
+  return leftover.every((n) => sourceNumbers.has(Number(n)));
 }
 
 function coerceUrgencyFlag(raw: unknown, source: string): UrgencyFlag {
@@ -571,22 +714,38 @@ export function repairElicitIntake(raw: unknown, brief: IntakeBrief): IntakeElic
     let recommended = asStr(row.recommended).trim();
     if (id === "contact_detail" || id === "full_name") {
       // Only what the person wrote may be offered. With nothing, the field starts empty.
-      const written = `${brief.contact_name}\n${brief.narrative}`.toLowerCase();
+      // Required name/contact fields may have fewer than two suggestions after this
+      // filter: inventing a phone, email or name would be worse than an empty list.
       suggestions = suggestions.filter((s) =>
-        id === "full_name"
-          ? written.includes(s.toLowerCase())
-          : /\d|@/.test(s) && isGrounded(s, brief.narrative)
+        id === "full_name" ? isGroundedName(s, brief) : groundedContact(s, brief.narrative)
       );
       if (id === "full_name" && brief.contact_name) {
         suggestions = [...new Set([brief.contact_name, ...suggestions])];
       }
       recommended = suggestions.includes(recommended) ? recommended : (suggestions[0] ?? "");
+    } else if (PARTY_FIELDS.has(id)) {
+      suggestions = suggestions.filter((s) =>
+        isPlaceholderAnswer(s) || nameAppears(s, brief.narrative)
+      );
+      if (suggestions.length < 2) suggestions = seedSuggestions(id, brief);
+      if (!recommended || isPlaceholderAnswer(recommended) || !suggestions.includes(recommended)) {
+        recommended = "";
+      }
+    } else if (id === "key_dates") {
+      suggestions = suggestions.filter((s) => isPlaceholderAnswer(s) || isGrounded(s, brief.narrative));
+      if (suggestions.length < 2) suggestions = seedSuggestions(id, brief);
+      if (!recommended || !suggestions.includes(recommended) || !isGrounded(recommended, brief.narrative)) {
+        recommended = suggestions.find((s) => isPlaceholderAnswer(s) || isGrounded(s, brief.narrative)) ?? "";
+      }
     } else {
       if (suggestions.length < 2) suggestions = seedSuggestions(id, brief);
-      if (!recommended && !PARTY_FIELDS.has(id)) recommended = suggestions[0] ?? "";
+      if (!recommended) recommended = suggestions[0] ?? "";
     }
-    if (recommended && !suggestions.includes(recommended)) {
+    if (recommended && !suggestions.includes(recommended) && !PARTY_FIELDS.has(id) && id !== "contact_detail" && id !== "full_name") {
       suggestions = [recommended, ...suggestions];
+    }
+    if ((id === "contact_detail" || id === "full_name") && recommended && !suggestions.includes(recommended)) {
+      recommended = suggestions[0] ?? "";
     }
 
     fields.push({
@@ -636,6 +795,14 @@ function nameKey(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+function groundedContact(value: string, source: string): boolean {
+  return Boolean(value.trim()) && /\d|@/.test(value) && isGrounded(value, source);
+}
+
+function splitPartyAnswers(value: string): string[] {
+  return value.split(/[,;\n]/).map((part) => part.trim()).filter(Boolean);
+}
+
 /**
  * Coerce model output into a valid FinalizeIntakeResponse: conflict_parties
  * deduped with valid roles and the client always included (by known name),
@@ -650,19 +817,39 @@ export function repairFinalizeIntake(
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const ans = answers ?? {};
 
-  // Conflict parties: dedupe by name, keep first role; ensure the client is present.
+  const realAnswers = Object.fromEntries(
+    Object.entries(ans).map(([key, value]) => [key, isPlaceholderAnswer(String(value ?? "")) ? "" : String(value ?? "")]),
+  );
+  const source = [
+    brief.narrative,
+    brief.contact_name,
+    ...Object.values(realAnswers),
+  ].join("\n");
+
+  // Conflict parties: keep only names the person wrote; ensure the client is present.
   const partiesIn = Array.isArray(o.conflict_parties) ? o.conflict_parties : [];
   const byName = new Map<string, ConflictParty>();
   for (const p of partiesIn) {
     const row = (p && typeof p === "object" ? p : {}) as Record<string, unknown>;
     const name = asStr(row.name).trim();
-    if (!name) continue;
+    if (!name || isPlaceholderAnswer(name) || !nameAppears(name, source)) continue;
     const key = nameKey(name);
     if (!byName.has(key)) byName.set(key, { name, role: asConflictRole(row.role) });
   }
 
-  const clientName = (brief.contact_name || ans.full_name || "").trim();
-  if (clientName) {
+  const backfill: Array<[string, ConflictRole]> = [
+    [realAnswers.full_name ?? "", "client"],
+    ...splitPartyAnswers(realAnswers.opposing_parties ?? "").map((name) => [name, "opposing"] as [string, ConflictRole]),
+    ...splitPartyAnswers(realAnswers.other_parties ?? "").map((name) => [name, "related"] as [string, ConflictRole]),
+  ];
+  for (const [name, role] of backfill) {
+    if (!name || isPlaceholderAnswer(name)) continue;
+    const key = nameKey(name);
+    if (!byName.has(key)) byName.set(key, { name, role });
+  }
+
+  const clientName = (brief.contact_name || realAnswers.full_name || "").trim();
+  if (clientName && !isPlaceholderAnswer(clientName)) {
     const key = nameKey(clientName);
     // The client always wins the "client" role even if the model tagged them otherwise.
     byName.set(key, { name: byName.get(key)?.name || clientName, role: "client" });
@@ -680,10 +867,15 @@ export function repairFinalizeIntake(
     summary: asStr(o.summary).trim(),
     jurisdiction: asStr(o.jurisdiction).trim() || asStr(ans.jurisdiction).trim(),
     conflict_parties,
-    urgency: coerceUrgencyFlag(o.urgency, `${brief.narrative}\n${Object.values(ans).join("\n")}`),
+    urgency: coerceUrgencyFlag(o.urgency, source),
     next_steps,
     contact_method: asStr(o.contact_method).trim() || asStr(ans.contact_method).trim(),
-    contact_detail: asStr(o.contact_detail).trim() || asStr(ans.contact_detail).trim(),
+    contact_detail: (() => {
+      const confirmed = asStr(realAnswers.contact_detail).trim();
+      const modeled = asStr(o.contact_detail).trim();
+      if (modeled && groundedContact(modeled, source)) return modeled;
+      return confirmed;
+    })(),
   };
 }
 

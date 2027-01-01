@@ -20,7 +20,9 @@ the user reviews, and we produce a structured `IntakeRecord` for the firm.
 3. **Repair + assert** every model response before use (mirror playbook-from-doc's
    `repairExtract`/`assertExtract`).
 4. **Never offer invented facts.** Phone numbers, emails, client names and dates the
-   person did not write are dropped in `shared/catalog.ts` (`isGrounded`).
+   person did not write are dropped in `shared/catalog.ts` (`isGrounded`). Required
+   name and contact fields may then have fewer than two suggestions; do not invent
+   filler details to satisfy the usual ≥2 rule.
 5. **D1:** optional `DB` binding, with SQL in `migrations/`. The public demo has none.
 6. **Confidentiality first.** This handles sensitive legal facts. Provide a
    data-handling notice, a "discard narrative on save" opt-out, and never log raw

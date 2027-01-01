@@ -176,9 +176,9 @@ function ReviewStep({
           How your information is handled
         </h3>
         <p className="text-xs text-slate-600 leading-relaxed mb-3">
-          Your answers are sent to an AI model (DeepSeek, through OpenRouter) to organize this intake and are
-          stored with the intake for the firm to review. We never use it to give legal advice. By default a copy of your
-          free-text description is kept with the intake; you can opt out below.
+          Your answers are sent to an AI model (DeepSeek, through OpenRouter) to organize this intake.
+          This public demo does not store the intake on the server. We never use it to give legal advice.
+          If a later deployment stores intakes, you can opt out of keeping the free-text description.
         </p>
         <label className="flex items-start gap-2.5 rounded border border-slate-200 bg-slate-50 px-3 py-2.5 cursor-pointer select-none">
           <input
@@ -186,12 +186,12 @@ function ReviewStep({
             data-testid="discard-narrative-toggle"
             checked={session.discard_narrative}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => onChange({ discard_narrative: e.target.checked })}
-            aria-label="Save my intake but discard the free-text description"
+            aria-label="Submit this intake but discard the free-text description"
             className="mt-0.5 h-4 w-4 accent-slate-900"
           />
           <span className="text-sm text-slate-700">
             <span className="font-medium text-slate-900">
-              Save my intake but discard the free-text description.
+              Submit this intake but discard the free-text description.
             </span>{" "}
             The structured details above are kept; the paragraph you wrote is not stored.
           </span>
