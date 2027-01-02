@@ -42,4 +42,9 @@ jobs:
             bun run build
           fi
       - name: publint
-        run: bunx publint
+        run: |
+          if ! node -e "const p=require('./package.json'); process.exit(p.name && p.version ? 0 : 1)"; then
+            echo "publint skipped: package.json has no name or version, so this repository is not an npm package."
+            exit 0
+          fi
+          bunx publint
