@@ -55,6 +55,7 @@ jobs:
         if: steps.package.outputs.publishable == 'true'
         with:
           bun-version: 1.5.0
+          no-cache: true
       - name: Install dependencies
         if: steps.package.outputs.publishable == 'true'
         run: bun install --frozen-lockfile --ignore-scripts
